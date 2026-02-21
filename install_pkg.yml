@@ -1,0 +1,15 @@
+---
+- name: Install nginx demo
+  hosts: all
+  become: true
+  tasks:
+
+    - name: Ensure nginx is installed
+      package:
+        name: nginx
+        state: present
+
+    - name: Ensure telnet is removed
+      package:
+        name: telnet
+        state: absent
