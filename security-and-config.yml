@@ -1,0 +1,322 @@
+---
+- name: SSH Security Configuration
+  hosts: all
+  become: yes
+  
+  tasks:
+    - name: Generate new SSH host keys
+      command: ssh-keygen -A
+      args:
+        creates: /etc/ssh/ssh_host_rsa_key
+      notify: Restart sshd
+
+    - name: Backup existing SSH keys
+      copy:
+        src: "{{ item }}"
+        dest: "{{ item }}.backup.{{ ansible_date_time.epoch }}"
+        remote_src: yes
+      loop:
+        - /etc/ssh/ssh_host_rsa_key
+        - /etc/ssh/ssh_host_ecdsa_key
+        - /etc/ssh/ssh_host_ed25519_key
+      ignore_errors: yes
+
+    - name: Deploy hardened sshd_config
+      template:
+        src: templates/sshd_config.j2
+        dest: /etc/ssh/sshd_config
+        owner: root
+        group: root
+        mode: '0600'
+        validate: '/usr/sbin/sshd -t -f %s'
+        backup: yes
+      notify: Restart sshd
+
+    - name: Ensure SSH is running
+      service:
+        name: sshd
+        state: started
+        enabled: yes
+
+  handlers:
+    - name: Restart sshd
+      service:
+        name: sshd
+        state: restarted
+
+- name: System Configuration Management
+  hosts: all
+  become: yes
+  
+  tasks:
+    - name: Deploy sudoers configuration
+      template:
+        src: templates/sudoers.j2
+        dest: /etc/sudoers.d/ansible_managed
+        owner: root
+        group: root
+        mode: '0440'
+        validate: '/usr/sbin/visudo -cf %s'
+
+    - name: Deploy resolv.conf
+      template:
+        src: templates/resolv.conf.j2
+        dest: /etc/resolv.conf
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Install chrony for time synchronization
+      yum:
+        name: chrony
+        state: present
+
+    - name: Deploy chrony configuration
+      template:
+        src: templates/chrony.conf.j2
+        dest: /etc/chrony.conf
+        owner: root
+        group: root
+        mode: '0644'
+      notify: Restart chronyd
+
+    - name: Ensure chronyd is running
+      service:
+        name: chronyd
+        state: started
+        enabled: yes
+
+  handlers:
+    - name: Restart chronyd
+      service:
+        name: chronyd
+        state: restarted
+
+- name: SELinux Configuration
+  hosts: all
+  become: yes
+  
+  tasks:
+    - name: Ensure SELinux is installed
+      yum:
+        name:
+          - libselinux-python3
+          - policycoreutils-python-utils
+        state: present
+
+    - name: Set SELinux to enforcing mode
+      selinux:
+        policy: targeted
+        state: enforcing
+
+    - name: Check SELinux status
+      command: sestatus
+      register: selinux_status
+      changed_when: false
+
+    - name: Display SELinux status
+      debug:
+        var: selinux_status.stdout_lines
+
+    - name: Restore SELinux context on critical directories
+      command: restorecon -Rv {{ item }}
+      loop:
+        - /etc
+        - /var
+        - /home
+      changed_when: false
+
+- name: File Permissions and Security
+  hosts: all
+  become: yes
+  
+  tasks:
+    - name: Set secure permissions on sensitive files
+      file:
+        path: "{{ item.path }}"
+        mode: "{{ item.mode }}"
+        owner: root
+        group: root
+      loop:
+        - { path: '/etc/passwd', mode: '0644' }
+        - { path: '/etc/shadow', mode: '0000' }
+        - { path: '/etc/group', mode: '0644' }
+        - { path: '/etc/gshadow', mode: '0000' }
+        - { path: '/etc/ssh/sshd_config', mode: '0600' }
+        - { path: '/boot/grub2/grub.cfg', mode: '0600' }
+
+    - name: Find world-writable files
+      shell: find / -xdev -type f -perm -0002 2>/dev/null
+      register: world_writable_files
+      changed_when: false
+      failed_when: false
+
+    - name: Report world-writable files
+      debug:
+        msg: "World-writable files found: {{ world_writable_files.stdout_lines | length }}"
+
+- name: Network Hardening
+  hosts: all
+  become: yes
+  
+  tasks:
+    - name: Disable unnecessary services
+      service:
+        name: "{{ item }}"
+        state: stopped
+        enabled: no
+      loop:
+        - vsftpd
+        - telnet
+        - rsh
+        - rlogin
+      ignore_errors: yes
+
+    - name: Ensure firewalld is installed
+      yum:
+        name: firewalld
+        state: present
+
+    - name: Ensure firewalld is running
+      service:
+        name: firewalld
+        state: started
+        enabled: yes
+
+    - name: Configure firewall - allow SSH
+      firewalld:
+        service: ssh
+        permanent: yes
+        state: enabled
+        immediate: yes
+
+    - name: Configure firewall - allow HTTPS
+      firewalld:
+        service: https
+        permanent: yes
+        state: enabled
+        immediate: yes
+
+    - name: Remove unnecessary packages
+      yum:
+        name:
+          - telnet-server
+          - rsh-server
+          - vsftpd
+        state: absent
+
+    - name: Disable IPv6 if not needed
+      sysctl:
+        name: "{{ item }}"
+        value: '1'
+        state: present
+        reload: yes
+      loop:
+        - net.ipv6.conf.all.disable_ipv6
+        - net.ipv6.conf.default.disable_ipv6
+
+- name: System Health Monitoring
+  hosts: all
+  become: yes
+  
+  tasks:
+    - name: Check disk usage
+      shell: df -h
+      register: disk_usage
+      changed_when: false
+
+    - name: Display disk usage
+      debug:
+        var: disk_usage.stdout_lines
+
+    - name: Check for disks over 80% usage
+      shell: df -h | awk '$5 > 80 {print $0}'
+      register: high_disk_usage
+      changed_when: false
+      failed_when: false
+
+    - name: Alert on high disk usage
+      debug:
+        msg: "WARNING: High disk usage detected!"
+      when: high_disk_usage.stdout != ""
+
+    - name: Check memory usage
+      shell: free -h
+      register: memory_usage
+      changed_when: false
+
+    - name: Display memory usage
+      debug:
+        var: memory_usage.stdout_lines
+
+    - name: Check system load
+      shell: uptime
+      register: system_load
+      changed_when: false
+
+    - name: Display system load
+      debug:
+        var: system_load.stdout
+
+    - name: Check failed login attempts
+      shell: grep "Failed password" /var/log/secure | tail -20
+      register: failed_logins
+      changed_when: false
+      failed_when: false
+
+    - name: Display recent failed logins
+      debug:
+        var: failed_logins.stdout_lines
+      when: failed_logins.stdout != ""
+
+    - name: Check for available updates
+      shell: yum check-update | grep -v "^$" | wc -l
+      register: available_updates
+      changed_when: false
+      failed_when: false
+
+    - name: Display available updates count
+      debug:
+        msg: "Available updates: {{ available_updates.stdout }}"
+
+- name: Disk Partitioning and Filesystem Management
+  hosts: all
+  become: yes
+  
+  tasks:
+    - name: Check filesystem types
+      shell: df -T
+      register: filesystem_types
+      changed_when: false
+
+    - name: Display filesystem types
+      debug:
+        var: filesystem_types.stdout_lines
+
+    - name: Check mount options
+      shell: mount | grep -E "ext4|xfs"
+      register: mount_options
+      changed_when: false
+      failed_when: false
+
+    - name: Display mount options
+      debug:
+        var: mount_options.stdout_lines
+
+    - name: Ensure /tmp has proper mount options
+      mount:
+        path: /tmp
+        src: tmpfs
+        fstype: tmpfs
+        opts: defaults,noexec,nosuid,nodev
+        state: mounted
+      ignore_errors: yes
+
+    - name: Check inode usage
+      shell: df -i
+      register: inode_usage
+      changed_when: false
+
+    - name: Display inode usage
+      debug:
+        var: inode_usage.stdout_lines
