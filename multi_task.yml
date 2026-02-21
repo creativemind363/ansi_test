@@ -1,0 +1,48 @@
+---
+- name: AWX Demo - Health Check + Small Change + Proof
+  hosts: all
+  become: true
+  gather_facts: true
+
+  vars:
+    demo_package: vim-enhanced
+    banner_file: /etc/motd
+    banner_line: "Managed by AWX Demo - {{ ansible_date_time.date }} {{ ansible_date_time.time }}"
+
+  tasks:
+    - name: Show basic host facts (for demo output)
+      debug:
+        msg:
+          - "Host: {{ inventory_hostname }}"
+          - "OS: {{ ansible_distribution }} {{ ansible_distribution_version }}"
+          - "Kernel: {{ ansible_kernel }}"
+          - "IP: {{ ansible_default_ipv4.address | default('n/a') }}"
+
+    - name: Check disk usage (root filesystem)
+      command: df -h /
+      register: df_out
+      changed_when: false
+
+    - name: Print disk usage
+      debug:
+        var: df_out.stdout_lines
+
+    - name: Ensure a useful package is installed (idempotent)
+      package:
+        name: "{{ demo_package }}"
+        state: present
+
+    - name: Add a demo banner line to /etc/motd (idempotent)
+      lineinfile:
+        path: "{{ banner_file }}"
+        line: "{{ banner_line }}"
+        create: true
+
+    - name: Verify banner contains the line
+      command: "grep -F '{{ banner_line }}' {{ banner_file }}"
+      register: banner_verify
+      changed_when: false
+
+    - name: Show verification result
+      debug:
+        msg: "Banner verification OK: {{ banner_verify.stdout }}"
